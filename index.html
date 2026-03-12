@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>計算ジャンプ</title>
+    <link rel="manifest" href="manifest.json">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="計算ジャンプ">
+    <link rel="apple-touch-icon" href="icon-192.png">
+    <style>
+        body { margin: 0; background-color: #333; color: #fff; display: flex; flex-direction: column; height: 100vh; overflow: hidden; font-family: sans-serif; touch-action: none; }
+        #game-container { flex: 1; display: flex; justify-content: center; align-items: center; background-color: #222; }
+        canvas { background-color: #fff; width: 100%; height: 100%; object-fit: contain; }
+        #controls { height: 250px; background-color: #444; display: flex; padding: 10px; gap: 10px; box-sizing: border-box; }
+        #jump-area { flex: 1; display: flex; }
+        #jumpBtn { flex: 1; font-size: 24px; font-weight: bold; background-color: #007BFF; color: white; border: none; border-radius: 10px; border-bottom: 5px solid #0056b3; }
+        #jumpBtn:active { border-bottom: none; transform: translateY(5px); }
+        #numpad { flex: 1.5; display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+        .num-btn { font-size: 24px; background-color: #eee; color: #333; border: none; border-radius: 5px; border-bottom: 3px solid #ccc; }
+        .num-btn:active { border-bottom: none; transform: translateY(3px); }
+        .num-btn.clear { background-color: #ff4136; color: white; border-bottom: 3px solid #c00; }
+        
+        #loading-message { position: absolute; color: white; font-size: 20px; display: none; }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <div id="loading-message">画像を読み込み中...</div>
+    <canvas id="gameCanvas" width="600" height="300"></canvas>
+</div>
+
+<div id="controls">
+    <div id="jump-area">
+        <button id="jumpBtn">JUMP</button>
+    </div>
+    <div id="numpad">
+        <button class="num-btn" onclick="inputNum(7)">7</button>
+        <button class="num-btn" onclick="inputNum(8)">8</button>
+        <button class="num-btn" onclick="inputNum(9)">9</button>
+        <button class="num-btn" onclick="inputNum(4)">4</button>
+        <button class="num-btn" onclick="inputNum(5)">5</button>
+        <button class="num-btn" onclick="inputNum(6)">6</button>
+        <button class="num-btn" onclick="inputNum(1)">1</button>
+        <button class="num-btn" onclick="inputNum(2)">2</button>
+        <button class="num-btn" onclick="inputNum(3)">3</button>
+        <button class="num-btn clear" onclick="clearNum()">C</button>
+        <button class="num-btn" onclick="inputNum(0)">0</button>
+        <button class="num-btn clear" onclick="clearNum()">C</button>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const loadingMessage = document.getElementById('loading-message');
+
+    // ★画像素材の設定（6種類）
+    const imgUrls = {
+        work01: 'work01.png',
+        work02: 'work02.png',
+        jump: 'jump.png',
+        obs1: 'obstacles01.png', // サボテン
+        obs2: 'obstacles02.png', // 切り株
+        obs3: 'obstacles03.png'  // 岩
+    };
+
+    const images = {};
+    let loadedCount = 0;
+    const totalImages = Object.keys(imgUrls).length;
+
+    // 画像の読み込み処理
+    function initImages() {
+        loadingMessage.style.display = 'block';
+
+        for (const key in imgUrls) {
+            images[key] = new Image();
+            images[key].onload = () => {
+                loadedCount++;
+                if (loadedCount === totalImages) {
+                    loadingMessage.style.display = 'none';
+                    gameLoop();
+                }
+            };
+            images[key].onerror = () => {
+                console.error(`画像の読み込みに失敗しました: ${imgUrls[key]}`);
+                loadedCount++; // エラーでも止まらないようにする
+                if (loadedCount === totalImages) {
+                    loadingMessage.style.display = 'none';
+                    gameLoop();
+                }
+            };
+            images[key].src = imgUrls[key];
+        }
+    }
+
+    // ゲームの設定（★プレイヤーの描画サイズを48x48に拡大して見やすくしました）
+    const player = { x: 50, y: 200, width: 48, height: 48, velocityY: 0, jumpPower: -11.5, isJumping: false };
+    const gravity = 0.5;
+    const groundY = 250;
+    
+    let obstacles = [];
+    let frameCount = 0;
+    let score = 0;
+    let gameOver = false;
+
+    let level = 0;
+    let baseSpeed = 4;
+    let currentSpeed = baseSpeed;
+    let groundOffset = 0;
+    let nextObstacleFrame = 100;
+
+    let activeQuestion = null;
+    let questionTimer = 0;
+    let answerLimitTimer = 0;
+    let currentMaxAnswerTime = 1200; 
+    let currentInput = "";
+    let invincibleTimer = 0; 
+
+    function jump() {
+        if (gameOver) {
+            resetGame();
+            return;
+        }
+        if (!player.isJumping) {
+            player.velocityY = player.jumpPower;
+            player.isJumping = true;
+        }
+    }
+
+    // 操作イベント
+    document.getElementById('jumpBtn').addEventListener('touchstart', (e) => { e.preventDefault(); jump(); });
+    document.getElementById('jumpBtn').addEventListener('mousedown', jump);
+    window.addEventListener('keydown', (e) => { if (e.code === 'Space') jump(); });
+
+    function inputNum(num) {
+        if (!activeQuestion || gameOver) return;
+        currentInput += num.toString();
+        if (parseInt(currentInput) === activeQuestion.answer) {
+            activeQuestion = null;
+            currentInput = "";
+            score += 10;
+            invincibleTimer = 90;
+        }
+    }
+    function clearNum() { currentInput = ""; }
+
+    // 問題生成
+    function generateMathQuestion() {
+        const ops = ['+', '-', '*', '/'];
+        const op = ops[Math.floor(Math.random() * ops.length)];
+        let num1, num2, answer;
+        if (op === '+') { num1 = Math.floor(Math.random() * 90) + 10; num2 = Math.floor(Math.random() * 90) + 10; answer = num1 + num2;
+        } else if (op === '-') { num1 = Math.floor(Math.random() * 90) + 10; num2 = Math.floor(Math.random() * 90) + 10; if (num1 < num2) [num1, num2] = [num2, num1]; answer = num1 - num2;
+        } else if (op === '*') { num1 = Math.floor(Math.random() * 10) + 10; num2 = Math.floor(Math.random() * 8) + 2; answer = num1 * num2;
+        } else if (op === '/') { answer = Math.floor(Math.random() * 9) + 2; num2 = Math.floor(Math.random() * 9) + 2; num1 = answer * num2; }
+        activeQuestion = { text: `${num1} ${op} ${num2} = ?`, answer: answer };
+        currentMaxAnswerTime = Math.max(600, 1200 - (level * 60));
+        answerLimitTimer = currentMaxAnswerTime; 
+        currentInput = "";
+    }
+
+    function resetGame() {
+        obstacles = []; score = 0; frameCount = 0; gameOver = false;
+        player.y = groundY - player.height; velocityY = 0;
+        activeQuestion = null; questionTimer = 0; currentInput = "";
+        groundOffset = 0; nextObstacleFrame = 100; invincibleTimer = 0;
+        if (loadedCount === totalImages) gameLoop();
+    }
+
+    function update() {
+        if (gameOver) return;
+        if (!activeQuestion && invincibleTimer > 0) invincibleTimer--;
+        level = Math.floor(score / 20);
+        currentSpeed = baseSpeed + (level * 1.5);
+        let activeScrollSpeed = activeQuestion ? currentSpeed / 10 : currentSpeed;
+        groundOffset -= activeScrollSpeed;
+        if (groundOffset <= -40) groundOffset += 40;
+        player.velocityY += gravity;
+        player.y += player.velocityY;
+        if (player.y + player.height >= groundY) { player.y = groundY - player.height; player.velocityY = 0; player.isJumping = false; }
+        frameCount += activeQuestion ? 0.1 : 1; 
+        
+        // ★障害物の生成ロジック（ランダムに3種類から選び、形に合わせたサイズにする）
+        if (frameCount >= nextObstacleFrame) {
+            let obsType = Math.floor(Math.random() * 3) + 1; // 1, 2, 3 のどれか
+            let obsW, obsH;
+            
+            if (obsType === 1) { // サボテン
+                obsW = 40; obsH = 46; // やや縦長
+            } else if (obsType === 2) { // 切り株
+                obsW = 48; obsH = 34; // 横長・低め
+            } else { // 岩
+                obsW = 40; obsH = 32; // 全体的に小さめ
+            }
+            
+            obstacles.push({ x: canvas.width, y: groundY - obsH, width: obsW, height: obsH, type: obsType });
+            frameCount = 0; 
+            let minInterval = Math.max(40, 90 - (level * 5));
+            let maxInterval = Math.max(70, 160 - (level * 10));
+            nextObstacleFrame = Math.floor(Math.random() * (maxInterval - minInterval + 1)) + minInterval;
+        }
+
+        // ★当たり判定の調整（画像の透明な余白部分を削って理不尽な衝突をなくす）
+        let pMarginX = 12; // 左右の余白を12px削る
+        let pMarginY = 6;  // 上下の余白を6px削る
+        let hitX = player.x + pMarginX; 
+        let hitY = player.y + pMarginY;
+        let hitW = player.width - (pMarginX * 2); 
+        let hitH = player.height - (pMarginY * 2);
+
+        for (let i = 0; i < obstacles.length; i++) {
+            let obs = obstacles[i];
+            obs.x -= activeScrollSpeed;
+            if (!activeQuestion && invincibleTimer <= 0) {
+                // 障害物も少しだけ判定を甘くする（左右2pxほど）
+                if (hitX < obs.x + obs.width - 2 && hitX + hitW > obs.x + 2 && hitY < obs.y + obs.height && hitY + hitH > obs.y) {
+                    gameOver = true;
+                }
+            }
+            if (obs.x + obs.width < 0) { obstacles.splice(i, 1); score++; i--; }
+        }
+
+        if (!activeQuestion) { questionTimer++; if (questionTimer >= 1200) { generateMathQuestion(); questionTimer = 0; }
+        } else { answerLimitTimer--; if (answerLimitTimer <= 0) { gameOver = true; } }
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        // 地面
+        ctx.fillStyle = '#654321'; ctx.fillRect(0, groundY, canvas.width, canvas.height - groundY);
+        ctx.fillStyle = '#4a3219';
+        for (let i = groundOffset; i < canvas.width; i += 40) { ctx.fillRect(i, groundY, 4, canvas.height - groundY); }
+
+        // ★プレイヤーの描画（歩き・ジャンプのアニメーション）
+        let isBlinking = (activeQuestion || invincibleTimer > 0) && (answerLimitTimer % 20 < 10 || invincibleTimer % 20 < 10);
+        
+        ctx.save();
+        if (isBlinking) ctx.globalAlpha = 0.5; // 無敵中は半透明
+
+        let currentPlayerImg;
+        if (player.isJumping) {
+            currentPlayerImg = images.jump; // ジャンプ中
+        } else {
+            // 地面にいる時：計算中は動きを遅く、通常時は速く足を動かす
+            let animSpeed = activeQuestion ? 300 : 150;
+            currentPlayerImg = (Math.floor(Date.now() / animSpeed) % 2 === 0) ? images.work01 : images.work02;
+        }
+
+        if (currentPlayerImg && currentPlayerImg.complete) {
+            ctx.drawImage(currentPlayerImg, player.x, player.y, player.width, player.height);
+        } else {
+            ctx.fillStyle = '#007BFF'; ctx.fillRect(player.x, player.y, player.width, player.height);
+        }
+        ctx.restore();
+
+        // 無敵バリアの枠線
+        if (activeQuestion || invincibleTimer > 0) { ctx.strokeStyle = '#00FFFF'; ctx.lineWidth = 2; ctx.strokeRect(player.x, player.y, player.width, player.height); }
+
+        // ★障害物の描画（種類に応じて画像を変える）
+        obstacles.forEach(obs => {
+            let obsImg = obs.type === 1 ? images.obs1 : (obs.type === 2 ? images.obs2 : images.obs3);
+            if (obsImg && obsImg.complete) {
+                ctx.drawImage(obsImg, obs.x, obs.y, obs.width, obs.height);
+            } else {
+                ctx.fillStyle = '#FF4136'; ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
+            }
+        });
+
+        // UI（スコア・問題）の描画
+        ctx.fillStyle = '#333'; ctx.font = 'bold 20px Arial'; ctx.fillText(`Score: ${score}   Lv: ${level + 1}`, 10, 30);
+        if (activeQuestion) {
+            ctx.fillStyle = 'rgba(0, 150, 255, 0.8)'; ctx.fillRect(0, 50, canvas.width, 60);
+            ctx.fillStyle = '#FFF'; ctx.font = 'bold 28px Arial'; ctx.textAlign = 'center'; ctx.fillText(`${activeQuestion.text} ${currentInput}`, canvas.width / 2, 80);
+            ctx.fillStyle = 'red';
+            const barWidth = (answerLimitTimer / currentMaxAnswerTime) * canvas.width;
+            ctx.fillRect(0, 105, barWidth, 5); ctx.textAlign = 'left';
+        }
+        if (gameOver) {
+            ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.fillStyle = '#FFF'; ctx.font = 'bold 36px Arial'; ctx.textAlign = 'center'; ctx.fillText('GAME OVER', canvas.width / 2, canvas.height / 2 - 20); ctx.font = '20px Arial'; ctx.fillText('JUMPボタンでリトライ', canvas.width / 2, canvas.height / 2 + 20); ctx.textAlign = 'left';
+        }
+    }
+
+    function gameLoop() {
+        update();
+        draw();
+        if (!gameOver) requestAnimationFrame(gameLoop);
+    }
+
+    // 画像読み込みからスタート
+    initImages();
+
+    // Service Worker登録（オフライン対応）
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('sw.js');
+    }
+
+</script>
+</body>
+</html>
